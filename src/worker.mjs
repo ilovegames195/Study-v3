@@ -4,7 +4,7 @@ const json=(x,status=200)=>Response.json(x,{status});
 const fail=(error,status=400)=>json({error},status);
 const code=()=>crypto.randomUUID().replaceAll('-','').slice(0,10).toUpperCase();
 const alphabet=/^[A-F0-9]{10}$/;
-const questionMs=25000, graceMs=10000, revealMs=5000;
+const questionMs=25000, descentMs=3000, graceMs=10000, revealMs=5000;
 const maxPlayers=8;
 export default {async fetch(req,env){
  const origin=req.headers.get('Origin'); const allowed=origin===env.SITE_ORIGIN || origin==='http://localhost:8000' || origin==='http://127.0.0.1:8000';
@@ -36,12 +36,12 @@ export class Room extends DurableObject{
  if(!result.points||g.used.some(x=>norm(x)===norm(result.canonical))){g.last=result.points?'Already used':result.source==='AI unavailable'?'Answer check unavailable':'Not accepted';this.pufferTick();await this.save();return fail(g.last,400)}
  g.used.push(result.canonical);p.total+=result.points;g.last=p.name+': '+result.canonical;g.serial++;this.nextPuffer();g.end=Date.now()+Math.max(8000,remaining);await this.save();return json({state:this.view(p)})}
 
- begin(){const g=this.g;if(g.mode==='puffer')return this.pufferBegin();g.phase='play';g.round=0;g.end=Date.now()+questionMs;g.answers={};g.history=[];g.ids=draw(g.mode==='daily'?dailySeed():crypto.getRandomValues(new Uint32Array(1))[0]);for(const p of g.players)p.total=0;}
+ begin(){const g=this.g;if(g.mode==='puffer')return this.pufferBegin();g.phase='play';g.round=0;g.end=Date.now()+questionMs+descentMs;g.answers={};g.history=[];g.ids=draw(g.mode==='daily'?dailySeed():crypto.getRandomValues(new Uint32Array(1))[0]);for(const p of g.players)p.total=0;}
  tick(){const g=this.g;if(!g)return false;if(g.mode==='puffer')return this.pufferTick();const now=Date.now();if(g.phase==='play'){
   const all=g.players.every(p=>g.answers[p.id]?.result);const pending=Object.values(g.answers).some(a=>!a.result);
   if(all||(now>=g.end&&(!pending||now>=g.end+graceMs))){for(const p of g.players){let a=g.answers[p.id];if(!a?.result){a={answer:a?.answer||'',result:{points:0,canonical:'',source:a?'unavailable':'pass'}};g.answers[p.id]=a}p.total+=a.result.points;}g.history.push({question:BANK[g.ids[g.round]].text,results:g.players.map(p=>({id:p.id,...g.answers[p.id]}))});g.phase='reveal';g.end=g.mode==='party'?now+revealMs:0;return true;}
- }else if(g.phase==='reveal'&&g.mode==='party'&&now>=g.end){g.round++;g.answers={};if(g.round>=g.ids.length){g.phase='done';g.end=0;}else{g.phase='play';g.end=now+questionMs;}return true;}return false}
- view(p){const g=this.g;if(g.mode==='puffer')return this.pufferView(p);return {room:g.room,mode:g.mode,phase:g.phase,round:g.round,deadline:g.end,now:Date.now(),question:g.phase==='play'||g.phase==='reveal'?BANK[g.ids[g.round]].text:'',players:g.players.map(({id,name,total})=>({id,name,total,answered:!!g.answers?.[id]})),me:p.id,host:g.host===p.id,submitted:!!g.answers?.[p.id],results:g.phase==='reveal'?g.history.at(-1)?.results:[],history:g.phase==='done'?g.history:[]}}
+ }else if(g.phase==='reveal'&&g.mode==='party'&&now>=g.end){g.round++;g.answers={};if(g.round>=g.ids.length){g.phase='done';g.end=0;}else{g.phase='play';g.end=now+questionMs+descentMs;}return true;}return false}
+ view(p){const g=this.g;if(g.mode==='puffer')return this.pufferView(p);return {room:g.room,mode:g.mode,phase:g.phase,round:g.round,deadline:g.end,startsAt:g.phase==='play'?g.end-questionMs:0,now:Date.now(),question:g.phase==='play'||g.phase==='reveal'?BANK[g.ids[g.round]].text:'',players:g.players.map(({id,name,total})=>({id,name,total,answered:!!g.answers?.[id]})),me:p.id,host:g.host===p.id,submitted:!!g.answers?.[p.id],results:g.phase==='reveal'?g.history.at(-1)?.results:[],history:g.phase==='done'?g.history:[]}}
  async grant(b){const day=dailySeed();let z=this.budget;if(!z||z.day!==day)z={day,ai:0,create:0,ips:{}};if(b.kind==='ai'){if(z.ai>=300)return fail('Daily AI limit',429);z.ai++}else{const ip=String(b.ip);const n=z.ips[ip]||0;if(n>=20||z.create>=200)return fail('Daily creation limit',429);z.create++;z.ips[ip]=n+1;}this.budget=z;await this.ctx.storage.put('budget',z);if(this.ctx.storage.setAlarm)await this.ctx.storage.setAlarm((day+1)*86400000);return json({ok:true})}
  async judge(id,answer){const known=check(id,answer);if(known.source!=='unrecognized')return known;
   try{const budget=this.env.ROOMS.getByName('GLOBAL-BUDGET');const grant=await budget.fetch('https://internal/budget',{method:'POST',body:JSON.stringify({kind:'ai'})});if(!grant.ok)throw 0;
@@ -57,11 +57,11 @@ export class Room extends DurableObject{
   if(action==='/start'||action==='/rematch'){if(g.host!==p.id)return fail('Host only',403);if((action==='/start'&&g.phase!=='lobby')||(action==='/rematch'&&g.phase!=='done'))return fail('Cannot start now',409);if(['party','puffer'].includes(g.mode)&&g.players.length<2)return fail('At least two players required');this.begin();await this.save();}
   if(action==='/next'){
    if(!['daily','unlimited'].includes(g.mode)||g.host!==p.id||g.phase!=='reveal')return fail('Cannot descend yet',409);
-   g.round++;g.answers={};if(g.round>=g.ids.length){g.phase='done';g.end=0}else{g.phase='play';g.end=Date.now()+questionMs}await this.save();
+   g.round++;g.answers={};if(g.round>=g.ids.length){g.phase='done';g.end=0}else{g.phase='play';g.end=Date.now()+questionMs+descentMs}await this.save();
   }
   if(action==='/answer'){
    if(g.mode==='puffer')return this.pufferAnswer(b,p);
-   if(g.phase!=='play'||g.round!==b.round||Date.now()>=g.end||g.answers[p.id])return fail('Round closed or already answered',409);
+   if(g.phase!=='play'||g.round!==b.round||Date.now()>=g.end||Date.now()<g.end-questionMs||g.answers[p.id])return fail('Round closed or already answered',409);
    const answer=typeof b.answer==='string'?b.answer.trim().slice(0,100):'';const round=g.round;const id=g.ids[round];g.answers[p.id]={answer,result:null};await this.save();const result=await this.judge(id,answer);
    if(g.phase==='play'&&g.round===round&&g.answers[p.id]&&!g.answers[p.id].result){g.answers[p.id].result=result;this.tick();await this.save()}
   }
