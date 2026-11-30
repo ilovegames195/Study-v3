@@ -1,2 +1,2 @@
-// Set to the deployed HTTPS Worker URL, without a trailing slash.
-export const API_URL = '';
+// Deployed Cloudflare Worker URL, without a trailing slash.
+export const API_URL = 'https://study-v3.abdelatiamir2-1b5.workers.dev';
