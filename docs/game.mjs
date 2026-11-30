@@ -1,3 +1,4 @@
+import {MINE_RAW} from './mine-bank.mjs';
 export const TIERS=[0,10,15,30,60,85,100];
 export const LABELS={0:'Miss',10:'Plankton',15:'Too Clever',30:'Schooler',60:'Rare',85:'Deep Cut',100:'One in a Krillion'};
 // Original practice questions and editorial rarity estimates, not official statistics.
@@ -24,8 +25,11 @@ export const BANK=[
 ['Name a member of the cat family (Felidae).','Lion:10,Tiger:10,Domestic cat|Cat:30,Leopard:30,Cheetah:30,Jaguar:60,Puma|Cougar|Mountain lion:60,Lynx:60,Caracal:85,Serval:85,Ocelot:85,Manul|Pallas cat:100,Margay:100'],
 ['Name a major ocean on Earth.','Pacific|Pacific Ocean:10,Atlantic|Atlantic Ocean:10,Indian|Indian Ocean:30,Arctic|Arctic Ocean:60,Southern|Southern Ocean|Antarctic Ocean:85']
 ].map(([text,raw],id)=>({id,text,answers:raw.split(',').map(row=>{const [s,score]=row.split(':');return {names:s.split('|'),points:Number(score)}}).filter(x=>x.points)}));
+export const MINE_START=BANK.length;
+BANK.push(...MINE_RAW.map(([text,raw],i)=>({id:MINE_START+i,text:'Minecraft: '+text,answers:raw.split(',').map(row=>{const [s,score]=row.split(':');return {names:s.split('|'),points:Number(score)}}).filter(x=>x.points)})));
+export const isMineMode=mode=>['mine-daily','mine-unlimited','creeper'].includes(mode);
 export const norm=s=>String(s??'').toLowerCase().normalize('NFKD').replace(/\p{M}/gu,'').replace(/\+/g,'plus').replace(/#/g,'sharp').replace(/[^a-z0-9]/g,'');
 function distance(a,b){let row=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){let next=[i];for(let j=1;j<=b.length;j++)next[j]=Math.min(next[j-1]+1,row[j]+1,row[j-1]+(a[i-1]!==b[j-1]));row=next}return row[b.length]}
 export function check(id,answer){const a=norm(answer);if(!a)return {points:0,canonical:'',source:'pass'};const list=BANK[id].answers;const exact=list.find(r=>r.names.some(n=>norm(n)===a));if(exact)return {points:exact.points,canonical:exact.names[0],source:'list'};if(a.length>=5){const near=list.filter(r=>r.names.some(n=>distance(a,norm(n))===1));if(near.length===1)return {points:near[0].points,canonical:near[0].names[0],source:'typo'}}return {points:0,canonical:'',source:'unrecognized'}}
-export function draw(seed){const ids=BANK.map(q=>q.id);let s=seed>>>0;for(let i=ids.length-1;i>0;i--){s=(Math.imul(s,1664525)+1013904223)>>>0;const j=s%(i+1);[ids[i],ids[j]]=[ids[j],ids[i]]}return ids.slice(0,7)}
+export function draw(seed,mine=false){const ids=BANK.filter(q=>mine?q.id>=MINE_START:q.id<MINE_START).map(q=>q.id);let s=seed>>>0;for(let i=ids.length-1;i>0;i--){s=(Math.imul(s,1664525)+1013904223)>>>0;const j=s%(i+1);[ids[i],ids[j]]=[ids[j],ids[i]]}return ids.slice(0,7)}
 export const dailySeed=()=>Math.floor(Date.now()/86400000);
