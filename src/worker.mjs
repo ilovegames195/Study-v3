@@ -13,7 +13,7 @@ export default {async fetch(req,env){
  if(req.method==='OPTIONS')return new Response(null,{status:allowed?204:403,headers});
  if(!allowed||req.method!=='POST')return wrap(fail('Origin or method not allowed',403));
  const path=new URL(req.url).pathname;
- if(!['/create','/join','/state','/start','/answer','/rematch'].includes(path))return wrap(fail('Not found',404));
+ if(!['/create','/join','/state','/start','/answer','/rematch','/next'].includes(path))return wrap(fail('Not found',404));
  let b;try{const raw=await req.text();if(raw.length>2048)return wrap(fail('Request too large',413));b=JSON.parse(raw);if(!b||typeof b!=='object')throw 0;}catch{return wrap(fail('Invalid request'))}
  if(path==='/create'){
   const budget=env.ROOMS.getByName('GLOBAL-BUDGET');const grant=await budget.fetch('https://internal/budget',{method:'POST',body:JSON.stringify({kind:'create',ip:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(dailySeed()+':'+(req.headers.get('CF-Connecting-IP')||'unknown'))))).map(x=>x.toString(16).padStart(2,'0')).join('')})});if(!grant.ok)return wrap(fail('Room creation limit reached',429));b.room=code();
@@ -39,8 +39,8 @@ export class Room extends DurableObject{
  begin(){const g=this.g;if(g.mode==='puffer')return this.pufferBegin();g.phase='play';g.round=0;g.end=Date.now()+questionMs;g.answers={};g.history=[];g.ids=draw(g.mode==='daily'?dailySeed():crypto.getRandomValues(new Uint32Array(1))[0]);for(const p of g.players)p.total=0;}
  tick(){const g=this.g;if(!g)return false;if(g.mode==='puffer')return this.pufferTick();const now=Date.now();if(g.phase==='play'){
   const all=g.players.every(p=>g.answers[p.id]?.result);const pending=Object.values(g.answers).some(a=>!a.result);
-  if(all||(now>=g.end&&(!pending||now>=g.end+graceMs))){for(const p of g.players){let a=g.answers[p.id];if(!a?.result){a={answer:a?.answer||'',result:{points:0,canonical:'',source:a?'unavailable':'pass'}};g.answers[p.id]=a}p.total+=a.result.points;}g.history.push({question:BANK[g.ids[g.round]].text,results:g.players.map(p=>({id:p.id,...g.answers[p.id]}))});g.phase='reveal';g.end=now+revealMs;return true;}
- }else if(g.phase==='reveal'&&now>=g.end){g.round++;g.answers={};if(g.round>=g.ids.length){g.phase='done';g.end=0;}else{g.phase='play';g.end=now+questionMs;}return true;}return false}
+  if(all||(now>=g.end&&(!pending||now>=g.end+graceMs))){for(const p of g.players){let a=g.answers[p.id];if(!a?.result){a={answer:a?.answer||'',result:{points:0,canonical:'',source:a?'unavailable':'pass'}};g.answers[p.id]=a}p.total+=a.result.points;}g.history.push({question:BANK[g.ids[g.round]].text,results:g.players.map(p=>({id:p.id,...g.answers[p.id]}))});g.phase='reveal';g.end=g.mode==='party'?now+revealMs:0;return true;}
+ }else if(g.phase==='reveal'&&g.mode==='party'&&now>=g.end){g.round++;g.answers={};if(g.round>=g.ids.length){g.phase='done';g.end=0;}else{g.phase='play';g.end=now+questionMs;}return true;}return false}
  view(p){const g=this.g;if(g.mode==='puffer')return this.pufferView(p);return {room:g.room,mode:g.mode,phase:g.phase,round:g.round,deadline:g.end,now:Date.now(),question:g.phase==='play'||g.phase==='reveal'?BANK[g.ids[g.round]].text:'',players:g.players.map(({id,name,total})=>({id,name,total,answered:!!g.answers?.[id]})),me:p.id,host:g.host===p.id,submitted:!!g.answers?.[p.id],results:g.phase==='reveal'?g.history.at(-1)?.results:[],history:g.phase==='done'?g.history:[]}}
  async grant(b){const day=dailySeed();let z=this.budget;if(!z||z.day!==day)z={day,ai:0,create:0,ips:{}};if(b.kind==='ai'){if(z.ai>=300)return fail('Daily AI limit',429);z.ai++}else{const ip=String(b.ip);const n=z.ips[ip]||0;if(n>=20||z.create>=200)return fail('Daily creation limit',429);z.create++;z.ips[ip]=n+1;}this.budget=z;await this.ctx.storage.put('budget',z);if(this.ctx.storage.setAlarm)await this.ctx.storage.setAlarm((day+1)*86400000);return json({ok:true})}
  async judge(id,answer){const known=check(id,answer);if(known.source!=='unrecognized')return known;
@@ -55,6 +55,10 @@ export class Room extends DurableObject{
   const p=g.players.find(p=>p.token===b.token);if(!p)return fail('Invalid player session',403);
   if(this.tick())await this.save();
   if(action==='/start'||action==='/rematch'){if(g.host!==p.id)return fail('Host only',403);if((action==='/start'&&g.phase!=='lobby')||(action==='/rematch'&&g.phase!=='done'))return fail('Cannot start now',409);if(['party','puffer'].includes(g.mode)&&g.players.length<2)return fail('At least two players required');this.begin();await this.save();}
+  if(action==='/next'){
+   if(!['daily','unlimited'].includes(g.mode)||g.host!==p.id||g.phase!=='reveal')return fail('Cannot descend yet',409);
+   g.round++;g.answers={};if(g.round>=g.ids.length){g.phase='done';g.end=0}else{g.phase='play';g.end=Date.now()+questionMs}await this.save();
+  }
   if(action==='/answer'){
    if(g.mode==='puffer')return this.pufferAnswer(b,p);
    if(g.phase!=='play'||g.round!==b.round||Date.now()>=g.end||g.answers[p.id])return fail('Round closed or already answered',409);
